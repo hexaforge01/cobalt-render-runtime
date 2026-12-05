@@ -49,14 +49,24 @@ async function download(id, quality, durationLimit, directory) {
       [/timed? out|timeout/i, 'timeout'],
       [/requested format|formats? (?:is|are) not available/i, 'format'],
       [/not a bot|sign in/i, 'login'],
-      [/proxy|connection refused|network is unreachable/i, 'connection'],
+      [/proxy|connection (?:refused|reset|aborted)|remote end closed|network is unreachable|disconnected/i, 'connection'],
       [/failed to resolve|resolution|name or service not known/i, 'dns'],
       [/ffmpeg|ffprobe/i, 'mux'],
       [/javascript|challenge|runtime/i, 'player'],
       [/permission denied/i, 'filesystem']
     ];
     const category = reasons.find(([pattern]) => pattern.test(detail))?.[1] || (status === null ? 'deadline' : 'unknown');
-    console.warn('YouTube download failed', category, detail.match(/HTTP Error (\d{3})/i)?.[1] || '', status);
+    // Only emit diagnostic vocabulary; neither the input URL nor video metadata is logged.
+    const allowed = new Set(('download downloaded downloading video data bytes webpage api page requested format formats ' +
+      'error empty unable failed cannot unavailable available open read write file found no such directory permission ' +
+      'certificate verify verification tls ssl http https forbidden unauthorized too many requests timed out timeout ' +
+      'connection remote end closed without response reset by peer broken pipe refused aborted network unreachable ' +
+      'proxy tunnel name service dns resolution temporarily unavailable server returned invalid argument signature ' +
+      'extraction challenge runtime ffmpeg ffprobe supported javascript unsupported tls handshake EOF player ' +
+      'status code sign in confirm bot geo blocked throttled media fragment segments').toLowerCase().split(' '));
+    const words = detail.replace(/https?:\/\/\S+/gi, '').toLowerCase().match(/[a-z]+/g) || [];
+    console.warn('YouTube download failed', category, detail.match(/HTTP Error (\d{3})/i)?.[1] || '', status,
+      [...new Set(words.filter(word => allowed.has(word)))].slice(0,26).join(' '));
     if (/private|members.only|age.restricted|sign in|not a bot|not available in your country/i.test(detail)) {
       return { error: failure(400, 'error.api.youtube.access') };
     }
