@@ -2,6 +2,9 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { rename, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
+import { createServer, request as requestLocal } from 'node:http';
+import { timingSafeEqual } from 'node:crypto';
+import { createYoutubeService } from './youtube.mjs';
 
 export async function configureEnvironment(env, keyFile = '/tmp/eclipse-cobalt-keys.json') {
   const key = env.COBALT_API_KEY;
@@ -48,12 +51,63 @@ export async function configureEnvironment(env, keyFile = '/tmp/eclipse-cobalt-k
 }
 
 async function start() {
+  const apiKey = Buffer.from(`Api-Key ${process.env.COBALT_API_KEY}`);
   await configureEnvironment(process.env);
+  const publicPort = Number(process.env.API_PORT);
+  const cobaltPort = publicPort === 9000 ? 9001 : 9000;
+  process.env.API_PORT = String(cobaltPort);
+  process.env.API_LISTEN_ADDRESS = '127.0.0.1';
+  const youtube = await createYoutubeService(Number(process.env.DURATION_LIMIT));
+  const server = createServer(async (req, res) => {
+    try {
+      if (req.url.startsWith('/youtube/media/')) return await youtube.serve(req, res);
+      let body;
+      if (req.method === 'POST' && req.url === '/') {
+        const supplied = Buffer.from(req.headers.authorization || '');
+        if (supplied.length === apiKey.length && timingSafeEqual(supplied, apiKey)) {
+          const chunks = [];
+          let total = 0;
+          for await (const chunk of req) {
+            total += chunk.length;
+            if (total > 65536) { res.writeHead(413).end(); return; }
+            chunks.push(chunk);
+          }
+          body = Buffer.concat(chunks);
+          let data;
+          try { data = JSON.parse(body.toString()); } catch { /* Cobalt validates other requests. */ }
+          const id = typeof data?.url === 'string' && data.url.match(/^https:\/\/www\.youtube\.com\/watch\?v=([\w-]{11})$/)?.[1];
+          if (id && (data.downloadMode ?? 'auto') === 'auto') {
+            const result = await youtube.resolve(id, data.videoQuality);
+            res.writeHead(result.http, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify(result.data));
+            return;
+          }
+        }
+      }
+      const upstream = requestLocal({ hostname: '127.0.0.1', port: cobaltPort,
+        method: req.method, path: req.url, headers: req.headers }, response => {
+        res.writeHead(response.statusCode, response.headers);
+        response.on('error', () => res.destroy());
+        response.pipe(res);
+      });
+      res.on('close', () => upstream.destroy());
+      upstream.on('error', () => {
+        if (!res.headersSent) res.writeHead(502);
+        res.end();
+      });
+      if (body !== undefined) upstream.end(body);
+      else req.pipe(upstream);
+    } catch {
+      if (!res.headersSent) res.writeHead(503);
+      res.end();
+    }
+  });
   const child = spawn(process.execPath, ['src/cobalt'], {
     cwd: '/app',
     env: process.env,
     stdio: 'inherit',
   });
+  server.listen(publicPort, '0.0.0.0');
   for (const signal of ['SIGTERM', 'SIGINT']) {
     process.on(signal, () => child.kill(signal));
   }
@@ -63,6 +117,8 @@ async function start() {
   });
   child.on('exit', (code, signal) => {
     process.exitCode = code ?? (signal === 'SIGTERM' ? 0 : 1);
+    server.close();
+    server.closeAllConnections();
   });
 }
 
