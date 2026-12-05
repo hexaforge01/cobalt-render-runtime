@@ -43,6 +43,20 @@ async function download(id, quality, durationLimit, directory) {
     });
   } finally { clearTimeout(timer); }
   if (status !== 0) {
+    const reasons = [
+      [/certificate|CERTIFICATE_VERIFY_FAILED/i, 'tls'],
+      [/HTTP Error (\d{3})/i, 'http'],
+      [/timed? out|timeout/i, 'timeout'],
+      [/requested format|formats? (?:is|are) not available/i, 'format'],
+      [/not a bot|sign in/i, 'login'],
+      [/proxy|connection refused|network is unreachable/i, 'connection'],
+      [/failed to resolve|resolution|name or service not known/i, 'dns'],
+      [/ffmpeg|ffprobe/i, 'mux'],
+      [/javascript|challenge|runtime/i, 'player'],
+      [/permission denied/i, 'filesystem']
+    ];
+    const category = reasons.find(([pattern]) => pattern.test(detail))?.[1] || (status === null ? 'deadline' : 'unknown');
+    console.warn('YouTube download failed', category, detail.match(/HTTP Error (\d{3})/i)?.[1] || '', status);
     if (/private|members.only|age.restricted|sign in|not a bot|not available in your country/i.test(detail)) {
       return { error: failure(400, 'error.api.youtube.access') };
     }
